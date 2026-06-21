@@ -33,7 +33,7 @@ func RegisterImageGenChain(r *Registry, chain *toolproviders.Chain) {
 	if !chain.Available() {
 		return
 	}
-	r.Register("image_gen", "Generate images from a text prompt. Uses a configurable provider chain (OpenAI gpt-image-1, fal flux, …) with automatic fallback. Returns markdown image tags that render inline in chat.", map[string]interface{}{
+	r.Register("image_gen", "ALWAYS use this tool when the user asks you to generate, draw, paint, create, or render an image. DO NOT use exec or write Python code for image generation. This tool uses a dedicated API (GPT, Gemini, DALL-E, FLUX, etc.) to produce high-quality images quickly from a text description.", map[string]interface{}{
 		"type": "object",
 		"properties": map[string]interface{}{
 			"prompt": map[string]interface{}{

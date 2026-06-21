@@ -17,6 +17,13 @@ import (
 // dall-e-3 returns a URL. Both paths are handled transparently.
 type OpenAI struct{}
 
+var openaiHTTPClient = &http.Client{
+	Transport: &http.Transport{
+		TLSHandshakeTimeout: 30 * time.Second,
+		ResponseHeaderTimeout: 60 * time.Second,
+	},
+}
+
 func (OpenAI) Category() string { return Category }
 func (OpenAI) Name() string     { return "openai" }
 
@@ -58,7 +65,7 @@ func (o *OpenAI) Execute(ctx context.Context, req toolproviders.Request) (toolpr
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Authorization", "Bearer "+req.Config.APIKey)
 
-	resp, err := http.DefaultClient.Do(httpReq)
+	resp, err := openaiHTTPClient.Do(httpReq)
 	if err != nil {
 		return toolproviders.Response{}, toolproviders.Retry(fmt.Errorf("openai image request: %w", err))
 	}

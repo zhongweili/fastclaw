@@ -82,7 +82,16 @@ func registerAgentToolChains(cfg *config.Config, agents []*agent.Agent) {
 			ag.RegisterWebSearchChain(chain)
 		}
 		if chain := buildToolChainFromResolved(resolved, "image_gen"); chain != nil {
+			slog.Info("image_gen chain built",
+				"agent", ag.Name(),
+				"order", chain.Order,
+				"available", chain.Available())
 			ag.RegisterImageGenChain(chain)
+		} else {
+			slog.Warn("image_gen chain NOT built",
+				"agent", ag.Name(),
+				"tools", resolved.Tools,
+				"providers", resolved.ToolProviders)
 		}
 		if chain := buildToolChainFromResolved(resolved, "tts"); chain != nil {
 			ag.RegisterTTSChain(chain)
@@ -138,7 +147,7 @@ func buildToolChainFromResolved(resolved config.ResolvedAgent, category string) 
 		AutoFallback: cat.FallbackEnabled(),
 		Registry:     toolProviderRegistry,
 		GetConfig: func(name string) toolproviders.ProviderConfig {
-			pc := providers[name]
+			pc := providers[category]
 			return toolproviders.ProviderConfig{
 				APIKey:   pc.APIKey,
 				Endpoint: pc.Endpoint,
@@ -456,6 +465,15 @@ func New(env *config.EnvConfig) (*Gateway, error) {
 		// can upload as photos. The textual placeholders are stripped
 		// from the body so users don't see the raw `![](...)` syntax.
 		text, items := splitMediaFromReply(ctx, g.workspace, task.AgentID, task.Message.ProjectID, task.Message.ChatID, reply)
+		// Also extract media from the session's tool results (the
+		// image_gen tool embeds data:image/... URLs there). The agent's
+		// final reply often omits the image ref, leaving it behind in
+		// the tool result. Without this fallback IM channels never get
+		// the image bytes.
+		if len(items) == 0 {
+			sessItems := extractMediaFromToolResults(task.Message.Channel, task.AccountID, task.AgentID, task.Message.ProjectID, task.Message.ChatID, ag)
+			items = append(items, sessItems...)
+		}
 		// Workspace fallback: list the session's files and attach
 		// every image whose mtime falls in this turn's window. Catches
 		// the case where the LLM emits a broken data URL (with
@@ -1113,6 +1131,64 @@ func isShippableExt(p string) bool {
 		return true
 	}
 	return false
+}
+
+// extractMediaFromToolResults looks at the last few tool-role messages in
+// the agent's session and extracts any data:image/... URLs that the LLM
+// may have left behind (the image_gen tool embeds base64 inline, but the
+// agent's final reply often omits the ref). Returns MediaItems that can
+// be appended to the outbound message.
+func extractMediaFromToolResults(channel, accountID, agentID, projectID, chatID string, ag *agent.Agent) []bus.MediaItem {
+	sess := ag.Sessions().Get(channel, accountID, chatID, projectID)
+	if sess == nil {
+		return nil
+	}
+	msgs := sess.Messages
+	if len(msgs) == 0 {
+		return nil
+	}
+	const maxToolMsgs = 2
+	found := 0
+	var items []bus.MediaItem
+	for i := len(msgs) - 1; i >= 0 && found < maxToolMsgs; i-- {
+		if msgs[i].Role != "tool" {
+			continue
+		}
+		found++
+		content := msgs[i].Content
+		if content == "" {
+			continue
+		}
+		// Look for `](data:image/...)` patterns.
+		const marker = "](data:image/"
+		idx := strings.Index(content, marker)
+		if idx < 0 {
+			continue
+		}
+		start := idx + 2 // skip "]"
+		end := strings.Index(content[start:], ")")
+		if end < 0 {
+			continue
+		}
+		dataURL := content[start : start+end]
+		b, name, err := decodeDataURL(dataURL)
+		if err != nil {
+			slog.Debug("extractMediaFromToolResults: decodeDataURL failed",
+				"agent", agentID, "error", err)
+			continue
+		}
+		if len(b) > maxAttachmentBytes {
+			slog.Warn("extractMediaFromToolResults: oversize",
+				"agent", agentID, "size", len(b), "cap", maxAttachmentBytes)
+			continue
+		}
+		items = append(items, bus.MediaItem{
+			Filename:    name,
+			ContentType: mime.TypeByExtension(filepath.Ext(name)),
+			Bytes:       b,
+		})
+	}
+	return items
 }
 
 // mimeExt picks a filename extension from a MIME type — minimal table
